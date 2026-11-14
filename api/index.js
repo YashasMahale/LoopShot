@@ -351,9 +351,12 @@ app.get('/play', (req, res) => {
   res.sendFile(path.join(__dirname, '../public/game.html'));
 });
 
-// Clean URLs for the store listings (privacy policy + account deletion)
+// Clean URLs for the store listings (privacy policy, terms, account deletion)
 app.get('/privacy', (req, res) => {
   res.sendFile(path.join(__dirname, '../public/privacy.html'));
+});
+app.get('/terms', (req, res) => {
+  res.sendFile(path.join(__dirname, '../public/terms.html'));
 });
 app.get(['/delete-account', '/account/delete'], (req, res) => {
   res.sendFile(path.join(__dirname, '../public/delete-account.html'));
