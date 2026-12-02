@@ -53,6 +53,9 @@
           title: keep ? 'Keep your ' + streak + '-day streak 🔥' : 'LoopShot misses you',
           body: keep ? 'One quick run today keeps your streak alive.' : 'Your daily missions are waiting. One tap, one loop.',
           schedule: { at: when, allowWhileIdle: true },
+          // Inexact is fine for a daily nudge. Without this the plugin opens Android's
+          // "Alarms and reminders" settings screen every time it schedules.
+          isExactNotification: false,
           channelId: 'streak'
         });
       }
