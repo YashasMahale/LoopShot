@@ -20,6 +20,19 @@
 
 const GAME_CONFIG = {
   version: 1,
+
+  // App update prompts (Android app). Compare with versionCode in android/app/build.gradle.
+  //   latestVersionCode: players on an older build get a "new version available" prompt
+  //                      (at most once a day, they can skip it). Raise this only AFTER the
+  //                      new version is live on Google Play, or the Store has nothing to offer.
+  //   minVersionCode:    players on an older build MUST update: the game is blocked with only
+  //                      an Update button. Use for breaking changes only.
+  // The app also asks Google Play directly, so it prompts as soon as Play has a newer version.
+  app: {
+    android: { latestVersionCode: 5, minVersionCode: 0 },
+    message: 'A new version of LoopShot is ready with fixes and improvements.'
+  },
+
   modes: {
     easy: {
       speed: { base: 2.3, step: 0.045, max: 4.6 },

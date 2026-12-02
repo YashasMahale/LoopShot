@@ -866,7 +866,7 @@
   // Ask once, after the player has a streak worth keeping
   async function maybeAskReminders() {
     if (!window.Reminders || !Reminders.available() || Reminders.asked() || !window.LS || LS.streak() < 1) return;
-    if (document.querySelector('.modal:not(.hidden)')) return;
+    if (document.querySelector('.modal:not(.hidden), .ui-dialog-backdrop, #update-required')) return;
     const yes = await UI.confirm(`You're on a ${LS.streak()}-day streak. Want a reminder in the evening if you haven't played yet?`, { title: 'Keep your streak?', ok: 'Remind me', cancel: 'No thanks' });
     if (yes) await Reminders.enable(); else await Reminders.disable();
     renderReminder();

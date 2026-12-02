@@ -4,6 +4,9 @@
 // calls must go to the live server instead.
 (function () {
   var LIVE_API = 'https://project-tgtho.vercel.app';
+  // Keep in step with android/app/build.gradle (test/version.test.js checks this)
+  window.LOOPSHOT_VERSION = '1.4.3';
+  window.LOOPSHOT_BUILD = 6;
   var cap = window.Capacitor;
   var isApp = !!(cap && typeof cap.isNativePlatform === 'function' && cap.isNativePlatform()) ||
     location.protocol === 'capacitor:' ||
