@@ -7,7 +7,7 @@
   'use strict';
 
   var KEY = 'ls_score_outbox';
-  var RANKED = ['easy', 'hard', 'nightmare'];
+  var RANKED = ['easy', 'hard', 'nightmare', 'free'];
   var sending = false;
 
   function read() {

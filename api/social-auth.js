@@ -88,7 +88,7 @@ function suggestUsername(email) {
 function registerSocialAuth(app, deps) {
   const { jwt, JWT_SECRET, isDatabaseConfigured, connectToDatabase, ensureUserIndexes, validateUsername } = deps;
   const subField = p => (p === 'google' ? 'googleSub' : 'appleSub');
-  const emptyScores = () => ({ easy: 0, hard: 0, nightmare: 0 });
+  const emptyScores = () => ({ easy: 0, hard: 0, nightmare: 0, free: 0 });
 
   const loginResponse = (username, user) => ({
     token: jwt.sign({ username }, JWT_SECRET, { expiresIn: '30d' }),

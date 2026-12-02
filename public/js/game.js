@@ -49,20 +49,47 @@
   let hideOverTimer = null;
   let skin = window.LS ? LS.skin() : { ball: '#fff', trail: '#fff', glow: null, len: 1 };
 
-  // difficulty curves, driven by the number of hits (not points), so perfects never make the game harder
-  const speedFor = s => {
-    if (FREE) return Math.min(2.0 + s * 0.03, 3.6);
-    if (mode === 'easy') return Math.min(2.3 + s * 0.045, 4.6);
-    if (mode === 'hard') return Math.min(3.2 + s * 0.12, 6.2);
-    // nightmare: speed doubles every hit
-    return Math.min(1.8 * Math.pow(2, s), 18.0);
+  // ---------- difficulty ----------
+  // Curves are driven by the number of hits (not points), so perfects never make the game harder.
+  // The numbers come from the server (/api/config, see api/game-config.js) so they can be tuned
+  // without a new app version. These built-in values are used offline or if the download fails.
+  const DEFAULT_CURVES = {
+    easy: { speed: { base: 2.3, step: 0.045, max: 4.6 }, zone: { base: 0.5, step: 0.0045, min: 0.2 } },
+    hard: { speed: { base: 3.2, step: 0.12, max: 6.2 }, zone: { base: 0.42, step: 0.011, min: 0.12 } },
+    nightmare: { speed: { base: 1.8, growth: 2, max: 18 }, zone: { base: 0.45, factor: 0.875, min: 0.08 } },
+    free: { speed: { base: 2.0, step: 0.02, max: 3.4 }, zone: { base: 0.52, step: 0.0008, min: 0.28 } }
   };
-  const zoneFor = s => {
-    if (FREE) return Math.max(0.52 - s * 0.003, 0.32);
-    if (mode === 'easy') return Math.max(0.5 - s * 0.0045, 0.2);
-    if (mode === 'hard') return Math.max(0.42 - s * 0.011, 0.12);
-    // nightmare: target shrinks by 1/8th every hit
-    return Math.max(0.45 * Math.pow(0.875, s), 0.08);
+  const num = (v, lo, hi) => typeof v === 'number' && isFinite(v) && v >= lo && v <= hi;
+  // Reject anything that would make the game unplayable
+  const validCurve = c => c && c.speed && c.zone &&
+    num(c.speed.base, 0.5, 30) && num(c.speed.max, 0.5, 30) &&
+    (c.speed.growth === undefined ? num(c.speed.step, 0, 5) : num(c.speed.growth, 1, 4)) &&
+    num(c.zone.base, 0.03, 1.4) && num(c.zone.min, 0.03, 1.4) &&
+    (c.zone.factor === undefined ? num(c.zone.step, 0, 0.5) : num(c.zone.factor, 0.3, 1));
+  const loadCurve = () => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('ls_game_config') || 'null');
+      const c = saved && saved.modes && saved.modes[mode];
+      if (validCurve(c)) return c;
+    } catch (e) { }
+    return DEFAULT_CURVES[mode];
+  };
+  let curve = loadCurve();
+  // Fetch the latest settings; they apply from the next run
+  fetch(API_BASE + '/api/config', { cache: 'no-store' })
+    .then(r => (r.ok ? r.json() : null))
+    .then(cfg => { if (cfg && cfg.modes) localStorage.setItem('ls_game_config', JSON.stringify(cfg)); })
+    .catch(() => { });
+
+  const speedFor = h => {
+    const c = curve.speed;
+    const v = c.growth !== undefined ? c.base * Math.pow(c.growth, h) : c.base + c.step * h;
+    return Math.min(v, c.max);
+  };
+  const zoneFor = h => {
+    const c = curve.zone;
+    const v = c.factor !== undefined ? c.base * Math.pow(c.factor, h) : c.base - c.step * h;
+    return Math.max(v, c.min);
   };
 
   // level colors (a new world colour every 5 points)
@@ -188,6 +215,7 @@
           localStorage.setItem('ls_best_easy', data.bestScores.easy || 0);
           localStorage.setItem('ls_best_hard', data.bestScores.hard || 0);
           localStorage.setItem('ls_best_nightmare', data.bestScores.nightmare || 0);
+          localStorage.setItem('ls_best_free', Math.max(data.bestScores.free || 0, parseInt(localStorage.getItem('ls_best_free') || '0', 10)));
           const maxScore = Math.max(data.bestScores.easy || 0, data.bestScores.hard || 0, data.bestScores.nightmare || 0);
           localStorage.setItem('ls_best', maxScore);
           best = Math.max(best, loadBest());
@@ -218,7 +246,7 @@
 
   // Scores go through ScoreSync, which keeps them on the device until the server has them
   function submitScore(mode, score) {
-    if (score <= 0 || FREE || !window.ScoreSync) return;
+    if (score <= 0 || !window.ScoreSync) return;
     if (!localStorage.getItem('ls_token')) return; // guests save by signing in
     ScoreSync.submit(mode, score);
   }
@@ -272,7 +300,14 @@
     renderSound();
     resumeAudio(); sfx.tick();
   });
-  const saveFreeBest = () => { if (FREE && score > best) { best = score; saveBest(best); } };
+  // Leaving free play mid-streak still saves that streak
+  let freeSaved = false;
+  const saveFreeBest = () => {
+    if (!FREE || freeSaved || state !== S.PLAY) return;
+    freeSaved = true;
+    if (score > best) { best = score; saveBest(best); }
+    submitScore(mode, score);
+  };
   window.addEventListener('pagehide', saveFreeBest);
   $('btnMenu').addEventListener('click', e => { e.stopPropagation(); saveFreeBest(); location.href = '/index.html'; });
 
@@ -296,6 +331,7 @@
   }
 
   function resetRun() {
+    curve = loadCurve();
     score = 0; hits = 0; perfectStreak = 0; runPerfects = 0; runBestCombo = 0; passedBest = false;
     speed = speedFor(0); zoneHalf = zoneFor(0);
     angle = -Math.PI / 2; dir = Math.random() < .5 ? 1 : -1;
@@ -340,12 +376,12 @@
     inputLock = performance.now() + 120;
     sfx.start();
     haptic('light');
+    fetchPersonalBest();
     if (FREE) {
-      const g = $('globalBestChip'); if (g) g.style.display = 'none';
+      freeSaved = false;
       if (window.LS) LS.touchStreak(); // free play keeps the daily streak alive
       return;
     }
-    fetchPersonalBest();
     fetchGlobalBest();
   }
 
@@ -356,6 +392,7 @@
     elFlash.classList.remove('go'); void elFlash.offsetWidth; elFlash.classList.add('go');
     burst(CX + Math.cos(angle) * R, CY + Math.sin(angle) * R, '#16121f', 18, 1.1);
     if (score > best) { best = score; saveBest(best); }
+    submitScore(mode, score); // each streak before a miss counts for the free play leaderboard
     popText((ahead > 0 ? 'TOO EARLY' : 'TOO LATE') + (score > 0 ? ' · back to 0' : ''));
     score = 0; hits = 0; perfectStreak = 0; passedBest = false;
     bestAtStart = best;

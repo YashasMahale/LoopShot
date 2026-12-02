@@ -447,7 +447,7 @@ input[type=range]::-moz-range-thumb { width: 20px; height: 20px; border-radius: 
 
 /* leaderboard */
 .leaderboard-header .modal-desc { margin-bottom: 12px; }
-.leaderboard-tabs { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; background: var(--paper-2); border-radius: 12px; padding: 4px; margin-bottom: 12px; }
+.leaderboard-tabs { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; background: var(--paper-2); border-radius: 12px; padding: 4px; margin-bottom: 12px; }
 .lb-tab { padding: 9px 4px; border-radius: 9px; font-weight: 800; font-size: 14px; color: var(--ink-2); }
 .lb-tab.active { background: var(--paper); color: var(--ink); box-shadow: 0 0 0 2px var(--ink); }
 .leaderboard-list { display: flex; flex-direction: column; gap: 6px; }

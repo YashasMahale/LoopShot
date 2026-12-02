@@ -8,6 +8,10 @@ const { MongoClient } = require('mongodb');
 const crypto = require('crypto');
 const { registerSocialAuth } = require('./social-auth');
 const { isUsernameAllowed } = require('./moderation');
+const { GAME_CONFIG } = require('./game-config');
+
+// Every mode with a leaderboard. Free play is ranked by the longest streak before a miss.
+const GAME_MODES = ['easy', 'hard', 'nightmare', 'free'];
 
 // Names that fail the filter are never shown to other players
 const publicName = (name) => (isUsernameAllowed(name) ? name : 'Player');
@@ -208,7 +212,8 @@ app.use(express.static(path.join(__dirname, '../public')));
 let globalScores = {
   easy: { score: 0, username: 'Guest' },
   hard: { score: 0, username: 'Guest' },
-  nightmare: { score: 0, username: 'Guest' }
+  nightmare: { score: 0, username: 'Guest' },
+  free: { score: 0, username: 'Guest' }
 };
 
 // Support multiple environment variable names injected by Vercel integrations / marketplaces
@@ -293,7 +298,8 @@ async function getGlobalScores() {
       const scores = {
         easy: { score: 0, username: 'Guest' },
         hard: { score: 0, username: 'Guest' },
-        nightmare: { score: 0, username: 'Guest' }
+        nightmare: { score: 0, username: 'Guest' },
+        free: { score: 0, username: 'Guest' }
       };
       docs.forEach(doc => {
         if (doc._id && scores[doc._id]) {
@@ -311,7 +317,7 @@ async function getGlobalScores() {
 // Helper to save a global high score
 async function updateGlobalScore(mode, score, username) {
   const cleanUsername = (username || 'Guest').substring(0, 15).trim() || 'Guest';
-  const cleanMode = ['easy', 'hard', 'nightmare'].includes(mode) ? mode : 'easy';
+  const cleanMode = GAME_MODES.includes(mode) ? mode : 'easy';
   const cleanScore = parseInt(score, 10) || 0;
 
   const updatedRecord = { score: cleanScore, username: cleanUsername, timestamp: Date.now() };
@@ -380,9 +386,16 @@ app.get('/api/scores', async (req, res) => {
   }
 });
 
+// Difficulty settings for every mode. The game downloads these, so changing
+// api/game-config.js and deploying changes the game without a new app version.
+app.get('/api/config', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=60');
+  res.json(GAME_CONFIG);
+});
+
 // GET /api/leaderboard - Top 10 players in each mode, plus (when signed in) where you rank.
 // Below the top 10 a player sees a band like "Top 20%" instead of an exact position.
-const LB_MODES = ['easy', 'hard', 'nightmare'];
+const LB_MODES = GAME_MODES;
 const PERCENT_BANDS = [1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
 function percentBand(rank, total) {
   if (!total) return null;
@@ -394,7 +407,7 @@ app.get('/api/leaderboard', async (req, res) => {
   try {
     const authUser = getOptionalUser(req);
     const me = authUser ? authUser.username : null;
-    const leaderboard = { easy: [], hard: [], nightmare: [], me: {} };
+    const leaderboard = { easy: [], hard: [], nightmare: [], free: [], me: {} };
     const row = (username, score, isSupporter, rank) => ({
       rank,
       username: publicName(username),
@@ -488,14 +501,15 @@ app.post('/api/admin/reset-scores', async (req, res) => {
       const defaultRecords = [
         { _id: 'easy', score: 0, username: 'None', timestamp: Date.now() },
         { _id: 'hard', score: 0, username: 'None', timestamp: Date.now() },
-        { _id: 'nightmare', score: 0, username: 'None', timestamp: Date.now() }
+        { _id: 'nightmare', score: 0, username: 'None', timestamp: Date.now() },
+        { _id: 'free', score: 0, username: 'None', timestamp: Date.now() }
       ];
       await db.collection('scores').insertMany(defaultRecords);
 
       // Reset all users' personal best scores
       const result = await db.collection('users').updateMany(
         {},
-        { $set: { bestScores: { easy: 0, hard: 0, nightmare: 0 } } }
+        { $set: { bestScores: { easy: 0, hard: 0, nightmare: 0, free: 0 } } }
       );
       usersResetCount = result.modifiedCount;
       dbReset = true;
@@ -505,11 +519,12 @@ app.post('/api/admin/reset-scores', async (req, res) => {
     globalScores = {
       easy: { score: 0, username: 'Guest' },
       hard: { score: 0, username: 'Guest' },
-      nightmare: { score: 0, username: 'Guest' }
+      nightmare: { score: 0, username: 'Guest' },
+      free: { score: 0, username: 'Guest' }
     };
     if (global.localUsers) {
       Object.keys(global.localUsers).forEach(uname => {
-        global.localUsers[uname].bestScores = { easy: 0, hard: 0, nightmare: 0 };
+        global.localUsers[uname].bestScores = { easy: 0, hard: 0, nightmare: 0, free: 0 };
       });
     }
 
@@ -545,7 +560,7 @@ app.post('/api/scores', async (req, res) => {
     }
 
     const username = authUser.username;
-    const cleanMode = ['easy', 'hard', 'nightmare'].includes(mode) ? mode : 'easy';
+    const cleanMode = GAME_MODES.includes(mode) ? mode : 'easy';
 
     // Update the player's personal best. $max only ever raises it, in one atomic step, so
     // two scores saved at the same time (or from two devices) can't overwrite each other.
@@ -567,7 +582,7 @@ app.post('/api/scores', async (req, res) => {
     } else {
       if (!global.localUsers) global.localUsers = {};
       if (global.localUsers[username]) {
-        const userBests = global.localUsers[username].bestScores || { easy: 0, hard: 0, nightmare: 0 };
+        const userBests = global.localUsers[username].bestScores || { easy: 0, hard: 0, nightmare: 0, free: 0 };
         if (score > (userBests[cleanMode] || 0)) {
           userBests[cleanMode] = score;
         }
@@ -645,7 +660,8 @@ function ensureUserIndexes(db) {
       // leaderboard sorting and rank counting
       users.createIndex({ 'bestScores.easy': -1 }, { name: 'best_easy' }),
       users.createIndex({ 'bestScores.hard': -1 }, { name: 'best_hard' }),
-      users.createIndex({ 'bestScores.nightmare': -1 }, { name: 'best_nightmare' })
+      users.createIndex({ 'bestScores.nightmare': -1 }, { name: 'best_nightmare' }),
+      users.createIndex({ 'bestScores.free': -1 }, { name: 'best_free' })
     ]).catch(err => {
       userIndexesReady = null;
       console.error('Failed to create users indexes:', err.message);
@@ -667,7 +683,7 @@ app.post('/api/auth/register', async (req, res) => {
     const cleanUsername = u.value;
     const email = em.value;
     const passwordHash = await bcrypt.hash(p.value, 10);
-    const bestScores = { easy: 0, hard: 0, nightmare: 0 };
+    const bestScores = { easy: 0, hard: 0, nightmare: 0, free: 0 };
 
     if (isDatabaseConfigured()) {
       const { db } = await connectToDatabase();
@@ -760,7 +776,7 @@ app.post('/api/auth/login', async (req, res) => {
     return res.json({
       token,
       username,
-      bestScores: user.bestScores || { easy: 0, hard: 0, nightmare: 0 },
+      bestScores: user.bestScores || { easy: 0, hard: 0, nightmare: 0, free: 0 },
       isSupporter: user.isSupporter || false,
       needsEmail: !user.email,
       needsRename: !isUsernameAllowed(username)
@@ -1009,7 +1025,7 @@ app.get('/api/auth/me', async (req, res) => {
           const user = await collection.findOne({ _id: cleanUsername });
           if (!user) return res.status(404).json({ error: 'User not found' });
           
-          return res.json({ username: cleanUsername, bestScores: user.bestScores || { easy: 0, hard: 0, nightmare: 0 }, isSupporter: user.isSupporter || false, hasEmail: Boolean(user.email), hasPassword: Boolean(user.passwordHash), google: Boolean(user.googleSub), apple: Boolean(user.appleSub), needsRename: !isUsernameAllowed(cleanUsername) });
+          return res.json({ username: cleanUsername, bestScores: user.bestScores || { easy: 0, hard: 0, nightmare: 0, free: 0 }, isSupporter: user.isSupporter || false, hasEmail: Boolean(user.email), hasPassword: Boolean(user.passwordHash), google: Boolean(user.googleSub), apple: Boolean(user.appleSub), needsRename: !isUsernameAllowed(cleanUsername) });
         } catch (dbErr) {
           return res.status(500).json({ error: dbErr.message });
         }
@@ -1018,7 +1034,7 @@ app.get('/api/auth/me', async (req, res) => {
           return res.status(404).json({ error: 'User not found' });
         }
         const user = global.localUsers[cleanUsername];
-        return res.json({ username: cleanUsername, bestScores: user.bestScores || { easy: 0, hard: 0, nightmare: 0 }, isSupporter: user.isSupporter || false, hasEmail: Boolean(user.email), hasPassword: Boolean(user.passwordHash), google: Boolean(user.googleSub), apple: Boolean(user.appleSub), needsRename: !isUsernameAllowed(cleanUsername) });
+        return res.json({ username: cleanUsername, bestScores: user.bestScores || { easy: 0, hard: 0, nightmare: 0, free: 0 }, isSupporter: user.isSupporter || false, hasEmail: Boolean(user.email), hasPassword: Boolean(user.passwordHash), google: Boolean(user.googleSub), apple: Boolean(user.appleSub), needsRename: !isUsernameAllowed(cleanUsername) });
       }
     });
   } catch (e) {

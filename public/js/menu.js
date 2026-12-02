@@ -410,7 +410,7 @@
       lbList.innerHTML = `
         <div class="leaderboard-empty">
           <div class="empty-title">No scores yet</div>
-          <div class="empty-desc">Sign in and play ${mode} mode to take the top spot.</div>
+          <div class="empty-desc">Sign in and play ${MODE_LABEL[mode] || mode} to take the top spot.</div>
         </div>
       `;
       return;
@@ -745,6 +745,7 @@
       localStorage.setItem('ls_best_easy', '0');
       localStorage.setItem('ls_best_hard', '0');
       localStorage.setItem('ls_best_nightmare', '0');
+    localStorage.setItem('ls_best_free', '0');
       updateUI();
       playTone(160, 0.2, 'sawtooth', 0.12);
       UI.toast('Best scores reset.');
@@ -775,8 +776,9 @@
   const completeSignIn = async (data, how) => {
     localStorage.setItem('ls_token', data.token);
     localStorage.setItem('ls_user', data.username);
-    const b = data.bestScores || { easy: 0, hard: 0, nightmare: 0 };
+    const b = data.bestScores || { easy: 0, hard: 0, nightmare: 0, free: 0 };
     ['easy', 'hard', 'nightmare'].forEach(m => localStorage.setItem('ls_best_' + m, b[m] || 0));
+    localStorage.setItem('ls_best_free', Math.max(b.free || 0, getBestMode('free')));
     localStorage.setItem('ls_best', Math.max(b.easy || 0, b.hard || 0, b.nightmare || 0));
     closeModal(modalLink);
     closeModal(modalPick);
@@ -1022,6 +1024,7 @@
     localStorage.setItem('ls_best_easy', '0');
     localStorage.setItem('ls_best_hard', '0');
     localStorage.setItem('ls_best_nightmare', '0');
+    localStorage.setItem('ls_best_free', '0');
     localStorage.setItem('ls_best', '0');
     localStorage.removeItem('ls_score_outbox'); // unsent scores belong to the account that played them
   };
@@ -1088,6 +1091,7 @@
           localStorage.setItem('ls_best_easy', data.bestScores.easy || 0);
           localStorage.setItem('ls_best_hard', data.bestScores.hard || 0);
           localStorage.setItem('ls_best_nightmare', data.bestScores.nightmare || 0);
+          localStorage.setItem('ls_best_free', Math.max(data.bestScores.free || 0, getBestMode('free')));
           const maxScore = Math.max(data.bestScores.easy || 0, data.bestScores.hard || 0, data.bestScores.nightmare || 0);
           localStorage.setItem('ls_best', maxScore);
         }
