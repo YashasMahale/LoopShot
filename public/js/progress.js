@@ -115,17 +115,26 @@
   // ---------- run recording ----------
   // run = { mode, score, perfects, bestCombo, isNewBest }
   // Returns what happened so the game-over screen can celebrate it.
+  // Counts today toward the daily streak. Returns true the first time each day.
+  function touchStreak() {
+    var today = dayKey();
+    if (P.lastDay === today) return false;
+    P.streak = (P.lastDay === yesterdayKey()) ? P.streak + 1 : 1;
+    P.lastDay = today;
+    save();
+    notifyPlayed();
+    return true;
+  }
+  function notifyPlayed() {
+    try { window.dispatchEvent(new CustomEvent('ls:played')); } catch (e) { }
+  }
+
   function recordRun(run) {
     var before = levelInfo(P.xp);
-    var today = dayKey();
     var events = { xp: 0, completed: [], allDone: false, streakBonus: 0, streak: 0 };
 
     // daily streak (first run of the day)
-    if (P.lastDay !== today) {
-      P.streak = (P.lastDay === yesterdayKey()) ? P.streak + 1 : 1;
-      P.lastDay = today;
-      events.streakBonus = 10 * Math.min(P.streak, 7);
-    }
+    if (touchStreak()) events.streakBonus = 10 * Math.min(P.streak, 7);
     events.streak = P.streak;
 
     P.runs++;
@@ -196,7 +205,7 @@
   // ---------- last mode ----------
   function lastMode() {
     var m = localStorage.getItem('ls_last_mode');
-    return (m === 'hard' || m === 'nightmare') ? m : 'easy';
+    return (m === 'hard' || m === 'nightmare' || m === 'free') ? m : 'easy';
   }
 
   window.LS = {
@@ -210,6 +219,7 @@
     streak: liveStreak,
     playedToday: function () { return P.lastDay === dayKey(); },
     recordRun: recordRun,
+    touchStreak: touchStreak,
     haptic: haptic,
     hapticsOn: hapticsOn,
     setHaptics: function (on) { localStorage.setItem('ls_haptics', on ? 'true' : 'false'); },

@@ -173,6 +173,8 @@
     if (elBestEasy) elBestEasy.textContent = getBestMode('easy');
     if (elBestHard) elBestHard.textContent = getBestMode('hard');
     if (elBestNightmare) elBestNightmare.textContent = getBestMode('nightmare');
+    const elBestFree = document.getElementById('best-free');
+    if (elBestFree) elBestFree.textContent = getBestMode('free');
 
     renderProgress();
   };
@@ -210,7 +212,8 @@
   let selectedMode = window.LS ? LS.lastMode() : 'easy';
   const modeSegs = document.querySelectorAll('.mode-seg');
   const playModeLabel = document.getElementById('play-mode-label');
-  const MODE_HUES = { easy: 8, hard: 222, nightmare: 290 };
+  const MODE_HUES = { easy: 8, hard: 222, nightmare: 290, free: 152 };
+  const MODE_LABEL = { easy: 'Easy', hard: 'Hard', nightmare: 'Nightmare', free: 'Free play' };
   const selectMode = (m, withSound) => {
     selectedMode = m;
     if (window.LS) LS.setLastMode(m);
@@ -219,9 +222,9 @@
       b.classList.toggle('active', on);
       b.setAttribute('aria-checked', on ? 'true' : 'false');
     });
-    if (playModeLabel) playModeLabel.textContent = m.charAt(0).toUpperCase() + m.slice(1);
+    if (playModeLabel) playModeLabel.textContent = MODE_LABEL[m] || m;
     document.body.style.background = `hsl(${MODE_HUES[m]}, 72%, 54%)`;
-    if (withSound) { playTone(m === 'easy' ? 523 : m === 'hard' ? 659 : 784, 0.05, 'square', 0.06); if (window.LS) LS.haptic('select'); }
+    if (withSound) { playTone(m === 'easy' ? 523 : m === 'hard' ? 659 : m === 'free' ? 440 : 784, 0.05, 'square', 0.06); if (window.LS) LS.haptic('select'); }
   };
   modeSegs.forEach(b => b.addEventListener('click', () => selectMode(b.dataset.mode, true)));
 
@@ -352,7 +355,13 @@
     lbList.innerHTML = '<div class="leaderboard-loading">Loading top rankings...</div>';
 
     try {
-      const res = await fetch(API_BASE + '/api/leaderboard');
+      // Send any unsaved scores first so the list includes them
+      if (window.ScoreSync && ScoreSync.hasPending()) await ScoreSync.flush();
+      const token = localStorage.getItem('ls_token');
+      const res = await fetch(API_BASE + '/api/leaderboard', {
+        cache: 'no-store',
+        headers: token ? { 'Authorization': `Bearer ${token}` } : {}
+      });
       if (res.ok) {
         cachedLeaderboardData = await res.json();
         renderLeaderboard(activeLeaderboardMode);
@@ -366,8 +375,37 @@
 
   const escapeHtml = (v) => String(v).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+  const lbMe = document.getElementById('leaderboard-me');
+  function renderMyRank(mode) {
+    if (!lbMe) return;
+    const signedIn = Boolean(localStorage.getItem('ls_token') && getUser());
+    const me = cachedLeaderboardData && cachedLeaderboardData.me && cachedLeaderboardData.me[mode];
+    lbMe.hidden = false;
+    lbMe.className = 'lb-me';
+    if (!signedIn) {
+      lbMe.classList.add('plain');
+      lbMe.innerHTML = '<button type="button" data-act="signin">Sign in</button> to get ranked.';
+    } else if (!me) {
+      lbMe.hidden = true;
+    } else if (!me.rank) {
+      lbMe.classList.add('plain');
+      lbMe.textContent = `Score in ${MODE_LABEL[mode]} to get ranked.`;
+    } else if (me.inTop10) {
+      lbMe.hidden = true; // already highlighted in the list
+    } else {
+      lbMe.innerHTML = `
+        <span class="lb-me-rank">${me.topPercent < 100 ? `Top ${escapeHtml(me.topPercent)}%` : `#${escapeHtml(me.rank)}`}</span>
+        <span class="lb-me-text"><b>You</b> · out of ${escapeHtml(me.total)} players</span>
+        <span class="lb-me-score">${escapeHtml(me.score)}</span>`;
+    }
+  }
+  if (lbMe) lbMe.addEventListener('click', (e) => {
+    if (e.target.closest('[data-act="signin"]')) { closeModal(modalLeaderboard); openModal(modalLink); }
+  });
+
   function renderLeaderboard(mode) {
     if (!lbList) return;
+    renderMyRank(mode);
     if (!cachedLeaderboardData || !cachedLeaderboardData[mode] || cachedLeaderboardData[mode].length === 0) {
       lbList.innerHTML = `
         <div class="leaderboard-empty">
@@ -390,7 +428,7 @@
 
       const isSupporter = item.isSupporter;
       const supporterTag = isSupporter ? '<span class="lb-supporter-tag">Supporter</span>' : '';
-      const isMe = String(item.username).toLowerCase() === (getUser() || '').toLowerCase();
+      const isMe = item.isMe !== undefined ? item.isMe : String(item.username).toLowerCase() === (getUser() || '').toLowerCase();
 
       html += `
         <div class="lb-row ${rankClass}${isMe ? ' me' : ''}${isSupporter ? ' supporter' : ''}">
@@ -432,7 +470,7 @@
 
   // Support Creator Modal Setup & Controls
   const modalSupport = document.getElementById('modal-support-creator');
-  const presetButtons = document.querySelectorAll('.preset-btn:not(.upi-preset-btn)');
+  const presetButtons = document.querySelectorAll('.preset-btn:not(.upi-preset-btn):not(.store-tip)');
   const customAmountInput = document.getElementById('custom-support-amount');
   const checkoutBtnText = document.getElementById('checkout-btn-text');
   const btnProceedCheckout = document.getElementById('btn-proceed-checkout');
@@ -714,32 +752,24 @@
     });
   });
 
-  // Helper to submit pending score after login if one exists
+  // Send scores waiting on this device (guest runs, offline runs, expired sign-ins)
   async function checkAndSubmitPendingScore(token) {
-    const pendingRaw = localStorage.getItem('ls_pending_score');
-    if (!pendingRaw || !token) return;
-    try {
-      const pending = JSON.parse(pendingRaw);
-      if (pending && pending.score > 0) {
-        const res = await fetch(API_BASE + '/api/scores', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': `Bearer ${token}`
-          },
-          body: JSON.stringify({ mode: pending.mode, score: pending.score })
-        });
-        if (res.ok) {
-          localStorage.removeItem('ls_pending_score');
-          UI.toast(`Saved your ${pending.mode} score of ${pending.score} to your account.`);
-          updateUI();
-          fetchGlobalScores();
-        }
-      }
-    } catch (e) {
-      console.warn("Failed to sync pending score:", e);
+    if (!token || !window.ScoreSync || !ScoreSync.hasPending()) return;
+    const r = await ScoreSync.flush();
+    if (r.sent.length) {
+      const best = r.sent.reduce((a, b) => (b.score > a.score ? b : a));
+      UI.toast(`Saved your ${best.mode} score of ${best.score} to your account.`);
+      updateUI();
+      if (typeof fetchGlobalScores === 'function') fetchGlobalScores();
     }
   }
+  window.addEventListener('ls:score-needs-login', () => {
+    if (localStorage.getItem('ls_token')) {
+      localStorage.removeItem('ls_token');
+      updateUI();
+    }
+    UI.toast('Sign in again to save your latest score.');
+  });
 
   // Everything that happens after any successful sign-in (password, Google or Apple)
   const completeSignIn = async (data, how) => {
@@ -756,9 +786,90 @@
     playTone(784, 0.1, 'square', 0.08, 0.1);
     if (window.LS) LS.haptic('success');
     UI.toast(how === 'register' || how === 'new' ? `Welcome, ${data.username}!` : `Signed in as ${data.username}`);
+    if (data.needsRename) { openRename(true); return; }
     await checkAndSubmitPendingScore(data.token);
     if (data.needsEmail && modalAddEmail) openModal(modalAddEmail);
+    maybeAskReminders();
   };
+
+  // ---------- Change username ----------
+  const modalRename = document.getElementById('modal-rename');
+  const formRename = document.getElementById('form-rename');
+  const renameInput = document.getElementById('rename-input');
+  const renameError = document.getElementById('rename-error');
+  const renameDesc = document.getElementById('rename-desc');
+  const btnCloseRename = document.getElementById('btn-close-rename');
+  let renameForced = false;
+  function openRename(forced) {
+    if (!modalRename) return;
+    renameForced = Boolean(forced);
+    renameDesc.textContent = forced
+      ? `Your username "${getUser()}" isn't allowed under our rules. Please pick a new one to keep playing online. Your scores and progress stay with you.`
+      : 'This is the name other players see. Your scores and progress stay with you.';
+    btnCloseRename.hidden = renameForced;
+    renameError.hidden = true;
+    renameInput.value = forced ? '' : getUser();
+    openModal(modalRename);
+  }
+  if (modalRename) {
+    // A forced rename can't be dismissed by tapping outside or pressing Escape
+    modalRename.addEventListener('click', (e) => { if (renameForced && e.target === modalRename) e.stopImmediatePropagation(); }, true);
+    document.addEventListener('keydown', (e) => {
+      if (renameForced && e.key === 'Escape' && !modalRename.classList.contains('hidden')) e.stopImmediatePropagation();
+    }, true);
+  }
+  if (formRename) formRename.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    renameError.hidden = true;
+    const username = renameInput.value.trim();
+    if (!/^[A-Za-z0-9_.-]{3,15}$/.test(username)) return showError(renameError, 'Username: 3–15 letters, numbers, _ . or -');
+    try {
+      const res = await fetch(API_BASE + '/api/auth/username', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${localStorage.getItem('ls_token')}` },
+        body: JSON.stringify({ username })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'Could not change your username.');
+      localStorage.setItem('ls_token', data.token);
+      localStorage.setItem('ls_user', data.username);
+      renameForced = false;
+      closeModal(modalRename);
+      updateUI();
+      UI.toast(`You're now ${data.username}`);
+      checkAndSubmitPendingScore(data.token);
+    } catch (err) {
+      showError(renameError, err.message === 'Failed to fetch' ? 'No connection. Check your internet and try again.' : err.message);
+    }
+  });
+  const btnChangeUsername = document.getElementById('btn-change-username');
+  if (btnChangeUsername) btnChangeUsername.addEventListener('click', () => { closeModal(modalSettings); openRename(false); });
+
+  // ---------- Daily streak reminders (app only) ----------
+  const reminderRow = document.getElementById('reminder-row');
+  const toggleReminder = document.getElementById('toggle-reminder');
+  const renderReminder = () => {
+    if (!reminderRow || !window.Reminders) return;
+    reminderRow.hidden = !Reminders.available();
+    const on = Reminders.enabled();
+    toggleReminder.classList.toggle('on', on);
+    toggleReminder.setAttribute('aria-checked', on ? 'true' : 'false');
+  };
+  renderReminder();
+  if (toggleReminder) toggleReminder.addEventListener('click', async () => {
+    if (Reminders.enabled()) await Reminders.disable();
+    else if (!(await Reminders.enable())) UI.toast('Allow notifications for LoopShot in your phone settings to get reminders.');
+    renderReminder();
+  });
+  // Ask once, after the player has a streak worth keeping
+  async function maybeAskReminders() {
+    if (!window.Reminders || !Reminders.available() || Reminders.asked() || !window.LS || LS.streak() < 1) return;
+    if (document.querySelector('.modal:not(.hidden)')) return;
+    const yes = await UI.confirm(`You're on a ${LS.streak()}-day streak. Want a reminder in the evening if you haven't played yet?`, { title: 'Keep your streak?', ok: 'Remind me', cancel: 'No thanks' });
+    if (yes) await Reminders.enable(); else await Reminders.disable();
+    renderReminder();
+  }
+  setTimeout(maybeAskReminders, 2600);
 
   const showError = (el, msg) => {
     el.textContent = msg;
@@ -912,6 +1023,7 @@
     localStorage.setItem('ls_best_hard', '0');
     localStorage.setItem('ls_best_nightmare', '0');
     localStorage.setItem('ls_best', '0');
+    localStorage.removeItem('ls_score_outbox'); // unsent scores belong to the account that played them
   };
 
   // Sign out
@@ -980,6 +1092,8 @@
           localStorage.setItem('ls_best', maxScore);
         }
         updateUI();
+        if (data.needsRename) { openRename(true); return; }
+        checkAndSubmitPendingScore(token);
         // Ask older accounts for an email once per browser session
         let asked = false;
         try { asked = sessionStorage.getItem('ls_email_prompted') === '1'; } catch (e) {}

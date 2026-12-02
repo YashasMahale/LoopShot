@@ -7,6 +7,10 @@ const Stripe = require('stripe');
 const { MongoClient } = require('mongodb');
 const crypto = require('crypto');
 const { registerSocialAuth } = require('./social-auth');
+const { isUsernameAllowed } = require('./moderation');
+
+// Names that fail the filter are never shown to other players
+const publicName = (name) => (isUsernameAllowed(name) ? name : 'Player');
 
 // Automatically load local .env / .env.local if present (for local testing)
 ['.env.local', '.env'].forEach(file => {
@@ -310,35 +314,37 @@ async function updateGlobalScore(mode, score, username) {
   const cleanMode = ['easy', 'hard', 'nightmare'].includes(mode) ? mode : 'easy';
   const cleanScore = parseInt(score, 10) || 0;
 
-  const current = await getGlobalScores();
-  
-  if (!current[cleanMode] || cleanScore > current[cleanMode].score) {
-    const updatedRecord = {
-      score: cleanScore,
-      username: cleanUsername,
-      timestamp: Date.now()
-    };
+  const updatedRecord = { score: cleanScore, username: cleanUsername, timestamp: Date.now() };
 
-    // Keep in-memory cache updated
-    globalScores[cleanMode] = updatedRecord;
-
-    if (isDatabaseConfigured()) {
-      try {
-        const { db } = await connectToDatabase();
-        const collection = db.collection('scores');
-        await collection.updateOne(
-          { _id: cleanMode },
-          { $set: updatedRecord },
-          { upsert: true }
-        );
-      } catch (e) {
-        console.error('Failed to save score to MongoDB:', e.message);
-      }
+  if (isDatabaseConfigured()) {
+    try {
+      const { db } = await connectToDatabase();
+      const collection = db.collection('scores');
+      // Only replace the record if this score is higher. Done in one atomic step so two
+      // players finishing at the same moment can't overwrite a higher score with a lower one.
+      const r = await collection.updateOne(
+        { _id: cleanMode, $or: [{ score: { $lt: cleanScore } }, { score: { $exists: false } }] },
+        { $set: updatedRecord },
+        { upsert: true }
+      ).catch(err => {
+        if (err && err.code === 11000) return { modifiedCount: 0, upsertedCount: 0 }; // a higher record already exists
+        throw err;
+      });
+      const updated = Boolean(r.modifiedCount || r.upsertedCount);
+      if (updated) globalScores[cleanMode] = updatedRecord;
+      const doc = updated ? updatedRecord : await collection.findOne({ _id: cleanMode });
+      return { updated, globalBest: { score: doc ? doc.score : cleanScore, username: publicName(doc ? doc.username : cleanUsername) } };
+    } catch (e) {
+      console.error('Failed to save score to MongoDB:', e.message);
     }
-    return { updated: true, globalBest: updatedRecord };
   }
 
-  return { updated: false, globalBest: current[cleanMode] };
+  const current = globalScores[cleanMode];
+  if (!current || cleanScore > current.score) {
+    globalScores[cleanMode] = updatedRecord;
+    return { updated: true, globalBest: updatedRecord };
+  }
+  return { updated: false, globalBest: current };
 }
 
 // Route for the Main Menu
@@ -366,75 +372,102 @@ app.get(['/delete-account', '/account/delete'], (req, res) => {
 app.get('/api/scores', async (req, res) => {
   try {
     const scores = await getGlobalScores();
-    res.json(scores);
+    const out = {};
+    Object.keys(scores).forEach(m => { out[m] = { score: scores[m].score, username: publicName(scores[m].username) }; });
+    res.json(out);
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
 });
 
-// GET /api/leaderboard - Top 10 players for each of the 3 modes separately
+// GET /api/leaderboard - Top 10 players in each mode, plus (when signed in) where you rank.
+// Below the top 10 a player sees a band like "Top 20%" instead of an exact position.
+const LB_MODES = ['easy', 'hard', 'nightmare'];
+const PERCENT_BANDS = [1, 5, 10, 20, 30, 40, 50, 60, 70, 80, 90, 100];
+function percentBand(rank, total) {
+  if (!total) return null;
+  const pct = (rank / total) * 100;
+  return PERCENT_BANDS.find(b => pct <= b) || 100;
+}
+
 app.get('/api/leaderboard', async (req, res) => {
   try {
-    const modes = ['easy', 'hard', 'nightmare'];
-    const leaderboard = {
-      easy: [],
-      hard: [],
-      nightmare: []
-    };
+    const authUser = getOptionalUser(req);
+    const me = authUser ? authUser.username : null;
+    const leaderboard = { easy: [], hard: [], nightmare: [], me: {} };
+    const row = (username, score, isSupporter, rank) => ({
+      rank,
+      username: publicName(username),
+      score,
+      isSupporter: Boolean(isSupporter),
+      isMe: Boolean(me && username === me)
+    });
 
     if (isDatabaseConfigured()) {
       try {
         const { db } = await connectToDatabase();
+        await ensureUserIndexes(db);
         const usersCol = db.collection('users');
+        const meDoc = me ? await usersCol.findOne({ _id: me }, { projection: { bestScores: 1 } }) : null;
 
-        for (const mode of modes) {
-          const query = {};
-          query[`bestScores.${mode}`] = { $gt: 0 };
-
-          const sortObj = {};
-          sortObj[`bestScores.${mode}`] = -1;
-
-          const topUsers = await usersCol
-            .find(query, { projection: { _id: 1, bestScores: 1, isSupporter: 1 } })
-            .sort(sortObj)
+        await Promise.all(LB_MODES.map(async (mode) => {
+          const field = `bestScores.${mode}`;
+          const top = await usersCol
+            .find({ [field]: { $gt: 0 } }, { projection: { _id: 1, bestScores: 1, isSupporter: 1 } })
+            .sort({ [field]: -1, _id: 1 })
             .limit(10)
             .toArray();
+          // Players with the same score share a rank
+          leaderboard[mode] = top.map(u => u.bestScores[mode]).map((score, i, arr) => {
+            const u = top[i];
+            const rank = arr.indexOf(score) + 1;
+            return row(u._id, score, u.isSupporter, rank);
+          });
 
-          leaderboard[mode] = topUsers.map((u, idx) => ({
-            rank: idx + 1,
-            username: u._id,
-            score: (u.bestScores && u.bestScores[mode]) || 0,
-            isSupporter: Boolean(u.isSupporter)
-          }));
-        }
-
+          const mine = meDoc && meDoc.bestScores ? (meDoc.bestScores[mode] || 0) : 0;
+          if (me) {
+            if (mine > 0) {
+              const [above, total] = await Promise.all([
+                usersCol.countDocuments({ [field]: { $gt: mine } }),
+                usersCol.countDocuments({ [field]: { $gt: 0 } })
+              ]);
+              const rank = above + 1;
+              leaderboard.me[mode] = { score: mine, rank, total, inTop10: rank <= 10, topPercent: percentBand(rank, total) };
+            } else {
+              leaderboard.me[mode] = { score: 0, rank: null, total: null, inTop10: false, topPercent: null };
+            }
+          }
+        }));
+        res.set('Cache-Control', 'no-store');
         return res.json(leaderboard);
       } catch (dbErr) {
         console.error('Failed to query leaderboard from MongoDB:', dbErr.message);
       }
     }
 
-    // In-memory fallback
-    if (global.localUsers) {
-      for (const mode of modes) {
-        const userList = Object.keys(global.localUsers)
-          .map(uname => ({
-            username: uname,
-            score: (global.localUsers[uname].bestScores && global.localUsers[uname].bestScores[mode]) || 0,
-            isSupporter: Boolean(global.localUsers[uname].isSupporter)
-          }))
-          .filter(u => u.score > 0)
-          .sort((a, b) => b.score - a.score)
-          .slice(0, 10)
-          .map((u, idx) => ({ rank: idx + 1, ...u }));
-
-        leaderboard[mode] = userList;
+    // In-memory fallback (local development)
+    const all = global.localUsers || {};
+    LB_MODES.forEach(mode => {
+      const list = Object.keys(all)
+        .map(u => ({ u, score: (all[u].bestScores && all[u].bestScores[mode]) || 0, sup: all[u].isSupporter }))
+        .filter(x => x.score > 0)
+        .sort((a, b) => b.score - a.score || a.u.localeCompare(b.u));
+      const scores = list.map(x => x.score);
+      leaderboard[mode] = list.slice(0, 10).map((x, i) => row(x.u, x.score, x.sup, scores.indexOf(x.score) + 1));
+      if (me) {
+        const mine = (all[me] && all[me].bestScores && all[me].bestScores[mode]) || 0;
+        if (mine > 0) {
+          const rank = scores.filter(v => v > mine).length + 1;
+          leaderboard.me[mode] = { score: mine, rank, total: list.length, inTop10: rank <= 10, topPercent: percentBand(rank, list.length) };
+        } else {
+          leaderboard.me[mode] = { score: 0, rank: null, total: null, inTop10: false, topPercent: null };
+        }
       }
-    }
-
+    });
+    res.set('Cache-Control', 'no-store');
     res.json(leaderboard);
   } catch (e) {
-    res.status(500).json({ error: e.message });
+    res.status(500).json({ error: 'Could not load the leaderboard' });
   }
 });
 
@@ -514,25 +547,23 @@ app.post('/api/scores', async (req, res) => {
     const username = authUser.username;
     const cleanMode = ['easy', 'hard', 'nightmare'].includes(mode) ? mode : 'easy';
 
-    // Update user's personal best in users collection
+    // Update the player's personal best. $max only ever raises it, in one atomic step, so
+    // two scores saved at the same time (or from two devices) can't overwrite each other.
+    let personalBest = score;
     if (isDatabaseConfigured()) {
-      try {
-        const { db } = await connectToDatabase();
-        const usersCol = db.collection('users');
-        const user = await usersCol.findOne({ _id: username });
-        if (user) {
-          const userBests = user.bestScores || { easy: 0, hard: 0, nightmare: 0 };
-          if (score > (userBests[cleanMode] || 0)) {
-            userBests[cleanMode] = score;
-            await usersCol.updateOne(
-              { _id: username },
-              { $set: { bestScores: userBests } }
-            );
-          }
-        }
-      } catch (dbErr) {
-        console.error('Failed to update personal best in MongoDB:', dbErr.message);
+      const { db } = await connectToDatabase();
+      const usersCol = db.collection('users');
+      const r = await usersCol.findOneAndUpdate(
+        { _id: username },
+        { $max: { [`bestScores.${cleanMode}`]: score } },
+        { returnDocument: 'after', projection: { bestScores: 1 } }
+      );
+      const doc = r && (r.value !== undefined ? r.value : r);
+      if (!doc) {
+        // The account no longer exists (deleted or renamed): make the client sign in again
+        return res.status(401).json({ error: 'Your session has ended. Sign in again to save this score.', requiresLogin: true });
       }
+      personalBest = (doc.bestScores && doc.bestScores[cleanMode]) || score;
     } else {
       if (!global.localUsers) global.localUsers = {};
       if (global.localUsers[username]) {
@@ -540,11 +571,13 @@ app.post('/api/scores', async (req, res) => {
         if (score > (userBests[cleanMode] || 0)) {
           userBests[cleanMode] = score;
         }
+        global.localUsers[username].bestScores = userBests;
+        personalBest = userBests[cleanMode];
       }
     }
 
     const result = await updateGlobalScore(cleanMode, score, username);
-    res.json(result);
+    res.json({ ...result, saved: true, mode: cleanMode, personalBest });
   } catch (e) {
     res.status(500).json({ error: e.message });
   }
@@ -559,6 +592,8 @@ function validateUsername(raw) {
   const u = raw.trim().toLowerCase();
   if (u.length < 3 || u.length > 15) return { error: 'Username must be between 3 and 15 characters' };
   if (!/^[a-z0-9_.-]+$/.test(u)) return { error: 'Username can only use letters, numbers, _ . and -' };
+  if (!/[a-z0-9]/.test(u)) return { error: 'Username needs at least one letter or number' };
+  if (!isUsernameAllowed(u)) return { error: "That username isn't allowed. Please choose a different one.", blocked: true };
   return { value: u };
 }
 
@@ -601,12 +636,19 @@ async function validateEmail(raw) {
 let userIndexesReady = null;
 function ensureUserIndexes(db) {
   if (!userIndexesReady) {
-    userIndexesReady = db.collection('users').createIndex(
-      { email: 1 },
-      { unique: true, name: 'email_unique', partialFilterExpression: { email: { $type: 'string' } } }
-    ).catch(err => {
+    const users = db.collection('users');
+    userIndexesReady = Promise.all([
+      users.createIndex(
+        { email: 1 },
+        { unique: true, name: 'email_unique', partialFilterExpression: { email: { $type: 'string' } } }
+      ),
+      // leaderboard sorting and rank counting
+      users.createIndex({ 'bestScores.easy': -1 }, { name: 'best_easy' }),
+      users.createIndex({ 'bestScores.hard': -1 }, { name: 'best_hard' }),
+      users.createIndex({ 'bestScores.nightmare': -1 }, { name: 'best_nightmare' })
+    ]).catch(err => {
       userIndexesReady = null;
-      console.error('Failed to create users.email index:', err.message);
+      console.error('Failed to create users indexes:', err.message);
     });
   }
   return userIndexesReady;
@@ -720,7 +762,8 @@ app.post('/api/auth/login', async (req, res) => {
       username,
       bestScores: user.bestScores || { easy: 0, hard: 0, nightmare: 0 },
       isSupporter: user.isSupporter || false,
-      needsEmail: !user.email
+      needsEmail: !user.email,
+      needsRename: !isUsernameAllowed(username)
     });
   } catch (e) {
     console.error('Login error:', e);
@@ -759,6 +802,146 @@ app.post('/api/auth/email', async (req, res) => {
   } catch (e) {
     console.error('Add email error:', e);
     res.status(500).json({ error: 'Could not save email. Please try again.' });
+  }
+});
+
+// ---------- Google Play tips (Android app) ----------
+// The app buys a consumable tip product through Google Play Billing, then sends the purchase
+// token here. We check it with the Google Play Developer API (so fake requests can't earn the
+// supporter badge), record it once, and mark the signed-in player as a supporter.
+// Needs GOOGLE_PLAY_SERVICE_ACCOUNT = the service account JSON key (whole file contents).
+const PLAY_PACKAGE = process.env.GOOGLE_PLAY_PACKAGE || 'com.yashasmahale.loopshot';
+const TIP_PRODUCTS = ['tip_small', 'tip_medium', 'tip_large'];
+let playAccessToken = null;
+
+function getPlayServiceAccount() {
+  const raw = process.env.GOOGLE_PLAY_SERVICE_ACCOUNT;
+  if (!raw) return null;
+  try {
+    const sa = JSON.parse(raw.trim().startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8'));
+    return sa.client_email && sa.private_key ? sa : null;
+  } catch (e) {
+    console.error('GOOGLE_PLAY_SERVICE_ACCOUNT is not valid JSON');
+    return null;
+  }
+}
+
+async function getPlayAccessToken() {
+  if (playAccessToken && playAccessToken.exp > Date.now() + 60000) return playAccessToken.token;
+  const sa = getPlayServiceAccount();
+  if (!sa) return null;
+  const now = Math.floor(Date.now() / 1000);
+  const assertion = jwt.sign(
+    { iss: sa.client_email, scope: 'https://www.googleapis.com/auth/androidpublisher', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 },
+    sa.private_key,
+    { algorithm: 'RS256' }
+  );
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion }).toString()
+  });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || !data.access_token) throw new Error('Google auth failed: ' + (data.error_description || data.error || r.status));
+  playAccessToken = { token: data.access_token, exp: Date.now() + (data.expires_in || 3600) * 1000 };
+  return playAccessToken.token;
+}
+
+app.post('/api/store/tip', async (req, res) => {
+  try {
+    const { platform, productId, purchaseToken } = req.body || {};
+    if (!TIP_PRODUCTS.includes(productId)) return res.status(400).json({ error: 'Unknown product' });
+    const authUser = getOptionalUser(req);
+
+    if (platform !== 'android' || typeof purchaseToken !== 'string' || purchaseToken.length < 10 || purchaseToken.length > 4096) {
+      // iOS tips are thanked in the app but not verified here yet
+      return res.json({ ok: true, verified: false });
+    }
+
+    const accessToken = await getPlayAccessToken();
+    if (!accessToken) return res.json({ ok: true, verified: false, reason: 'not_configured' });
+
+    const url = `https://androidpublisher.googleapis.com/androidpublisher/v3/applications/${encodeURIComponent(PLAY_PACKAGE)}/purchases/products/${encodeURIComponent(productId)}/tokens/${encodeURIComponent(purchaseToken)}`;
+    const r = await fetch(url, { headers: { Authorization: `Bearer ${accessToken}` } });
+    const p = await r.json().catch(() => ({}));
+    if (!r.ok) return res.status(400).json({ error: 'Purchase could not be verified' });
+    if (p.purchaseState !== 0) return res.status(400).json({ error: 'Purchase is not complete' });
+
+    if (isDatabaseConfigured()) {
+      const { db } = await connectToDatabase();
+      try {
+        await db.collection('store_tips').insertOne({
+          _id: purchaseToken,
+          platform: 'android',
+          productId,
+          orderId: p.orderId || null,
+          username: authUser ? authUser.username : null,
+          test: p.purchaseType === 0,
+          createdAt: new Date()
+        });
+      } catch (err) {
+        if (err && err.code === 11000) return res.json({ ok: true, verified: true, duplicate: true });
+        throw err;
+      }
+      if (authUser) await db.collection('users').updateOne({ _id: authUser.username }, { $set: { isSupporter: true } });
+    } else if (authUser && global.localUsers && global.localUsers[authUser.username]) {
+      global.localUsers[authUser.username].isSupporter = true;
+    }
+    res.json({ ok: true, verified: true });
+  } catch (e) {
+    console.error('Store tip error:', e.message);
+    res.status(500).json({ error: 'Could not record the tip' });
+  }
+});
+
+// Change username. Required for accounts whose name breaks the rules, allowed for everyone.
+// Usernames are the database _id, so the account is copied to the new name and the old one removed.
+app.post('/api/auth/username', async (req, res) => {
+  try {
+    const authUser = getOptionalUser(req);
+    if (!authUser) return res.status(401).json({ error: 'Please sign in first' });
+    const u = validateUsername((req.body || {}).username);
+    if (u.error) return res.status(400).json({ error: u.error, field: 'username' });
+    const oldName = authUser.username;
+    const newName = u.value;
+    const sign = (name) => jwt.sign({ username: name }, JWT_SECRET, { expiresIn: '30d' });
+    if (newName === oldName) return res.json({ token: sign(oldName), username: oldName });
+
+    if (isDatabaseConfigured()) {
+      const { db } = await connectToDatabase();
+      await ensureUserIndexes(db);
+      const users = db.collection('users');
+      const old = await users.findOne({ _id: oldName });
+      if (!old) return res.status(404).json({ error: 'Account not found. Please sign in again.' });
+      if (await users.findOne({ _id: newName }, { projection: { _id: 1 } })) {
+        return res.status(400).json({ error: 'That username is taken. Try another one.', field: 'username' });
+      }
+      const { _id, ...rest } = old;
+      // The email must be unique, so move it off the old record first
+      if (old.email) await users.updateOne({ _id: oldName }, { $unset: { email: '' } });
+      try {
+        await users.insertOne({ _id: newName, ...rest, renamedFrom: oldName, renamedAt: new Date() });
+      } catch (err) {
+        if (old.email) await users.updateOne({ _id: oldName }, { $set: { email: old.email } });
+        if (err && err.code === 11000) return res.status(400).json({ error: 'That username is taken. Try another one.', field: 'username' });
+        throw err;
+      }
+      await users.deleteOne({ _id: oldName });
+      await db.collection('scores').updateMany({ username: oldName }, { $set: { username: newName } });
+    } else {
+      const all = global.localUsers || {};
+      if (!all[oldName]) return res.status(404).json({ error: 'Account not found. Please sign in again.' });
+      if (all[newName]) return res.status(400).json({ error: 'That username is taken. Try another one.', field: 'username' });
+      all[newName] = all[oldName];
+      delete all[oldName];
+    }
+    Object.keys(globalScores).forEach(m => {
+      if (globalScores[m] && globalScores[m].username === oldName) globalScores[m].username = newName;
+    });
+    res.json({ token: sign(newName), username: newName });
+  } catch (e) {
+    console.error('Rename error:', e);
+    res.status(500).json({ error: 'Could not change your username. Please try again.' });
   }
 });
 
@@ -826,7 +1009,7 @@ app.get('/api/auth/me', async (req, res) => {
           const user = await collection.findOne({ _id: cleanUsername });
           if (!user) return res.status(404).json({ error: 'User not found' });
           
-          return res.json({ username: cleanUsername, bestScores: user.bestScores || { easy: 0, hard: 0, nightmare: 0 }, isSupporter: user.isSupporter || false, hasEmail: Boolean(user.email), hasPassword: Boolean(user.passwordHash), google: Boolean(user.googleSub), apple: Boolean(user.appleSub) });
+          return res.json({ username: cleanUsername, bestScores: user.bestScores || { easy: 0, hard: 0, nightmare: 0 }, isSupporter: user.isSupporter || false, hasEmail: Boolean(user.email), hasPassword: Boolean(user.passwordHash), google: Boolean(user.googleSub), apple: Boolean(user.appleSub), needsRename: !isUsernameAllowed(cleanUsername) });
         } catch (dbErr) {
           return res.status(500).json({ error: dbErr.message });
         }
@@ -835,7 +1018,7 @@ app.get('/api/auth/me', async (req, res) => {
           return res.status(404).json({ error: 'User not found' });
         }
         const user = global.localUsers[cleanUsername];
-        return res.json({ username: cleanUsername, bestScores: user.bestScores || { easy: 0, hard: 0, nightmare: 0 }, isSupporter: user.isSupporter || false, hasEmail: Boolean(user.email), hasPassword: Boolean(user.passwordHash), google: Boolean(user.googleSub), apple: Boolean(user.appleSub) });
+        return res.json({ username: cleanUsername, bestScores: user.bestScores || { easy: 0, hard: 0, nightmare: 0 }, isSupporter: user.isSupporter || false, hasEmail: Boolean(user.email), hasPassword: Boolean(user.passwordHash), google: Boolean(user.googleSub), apple: Boolean(user.appleSub), needsRename: !isUsernameAllowed(cleanUsername) });
       }
     });
   } catch (e) {

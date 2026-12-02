@@ -17,29 +17,33 @@ One tap, one loop. Hit the dark arc at the perfect moment. How far can you go?
 ## Full description (max 4000 characters)
 
 ```
-LoopShot is a one-tap timing game. A ball races around a loop. Tap the moment it crosses the dark arc to score, then the arc moves and the ball speeds up. Miss once and the run is over.
+LoopShot is a one-tap timing game. A ball races around a loop. Tap the moment it crosses the dark arc to score. Then the arc moves, the ball gets faster and the target gets smaller. Miss once and the run is over.
 
-Easy to learn, hard to put down.
+Easy to learn. Very hard to put down.
 
 THREE MODES
-• Easy: learn the rhythm.
-• Hard: faster ball, smaller target.
-• Nightmare: for players who never miss.
+• Easy: a gentle speed-up while you learn the rhythm.
+• Hard: a faster ball and a target that shrinks quickly.
+• Nightmare: the speed doubles on every hit. Good luck.
+
+FEEL EVERY HIT
+• Land a perfect right in the middle of the arc for bonus points
+• Build fire streaks with back-to-back perfects
+• The world changes colour every 5 points
+• Slow-motion near-misses, punchy hit sounds and haptic feedback
 
 KEEP COMING BACK
-• Daily missions with fresh goals every day
-• Daily streaks that grow the more days you play
-• Earn XP, level up, and unlock 9 different balls
-• Fire streaks, slow-motion near-misses and satisfying hit sounds
-• Haptic feedback on every hit (can be turned off in Settings)
+• Three fresh daily missions every day
+• A daily streak that grows the more days in a row you play
+• Earn XP, level up and unlock 9 balls, from Ember and Neon to Comet and Supernova
 
 COMPETE
 • Global leaderboard for every mode
-• Beat your own best and watch the score count up
+• Chase your own best and share your score with friends
 
 PLAY YOUR WAY
-• Play instantly as a guest: no account needed, your progress stays on your device
-• Optionally create an account to keep your scores across devices and appear on the leaderboard
+• Play instantly as a guest. No account needed, and your progress stays on your device
+• Create an optional account to keep your scores across devices and join the leaderboard
 • Delete your account at any time from Settings
 
 No ads. No in-app purchases. Just you, a ball and a loop.

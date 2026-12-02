@@ -6,16 +6,19 @@
   let state = S.READY;
 
   const urlParams = new URLSearchParams(window.location.search);
-  const MODES = ['easy', 'hard', 'nightmare'];
+  const MODES = ['easy', 'hard', 'nightmare', 'free'];
   const requestedMode = (urlParams.get('mode') || (window.LS ? LS.lastMode() : 'easy')).toLowerCase();
   const mode = MODES.includes(requestedMode) ? requestedMode : 'easy';
   if (window.LS) LS.setLastMode(mode);
+  // Free play: gentle and endless. A miss only resets the score, it never ends the run.
+  const FREE = mode === 'free';
 
   let score = 0;
   // Each mode has its own best; don't borrow the best from another mode
   const loadBest = () => parseInt(localStorage.getItem(`ls_best_${mode}`) || '0', 10) || 0;
   const saveBest = v => {
     localStorage.setItem(`ls_best_${mode}`, v);
+    if (FREE) return; // free play has its own best and doesn't count toward rankings
     const currentMax = Math.max(
       parseInt(localStorage.getItem('ls_best_easy') || '0', 10),
       parseInt(localStorage.getItem('ls_best_hard') || '0', 10),
@@ -48,12 +51,14 @@
 
   // difficulty curves, driven by the number of hits (not points), so perfects never make the game harder
   const speedFor = s => {
+    if (FREE) return Math.min(2.0 + s * 0.03, 3.6);
     if (mode === 'easy') return Math.min(2.3 + s * 0.045, 4.6);
     if (mode === 'hard') return Math.min(3.2 + s * 0.12, 6.2);
     // nightmare: speed doubles every hit
     return Math.min(1.8 * Math.pow(2, s), 18.0);
   };
   const zoneFor = s => {
+    if (FREE) return Math.max(0.52 - s * 0.003, 0.32);
     if (mode === 'easy') return Math.max(0.5 - s * 0.0045, 0.2);
     if (mode === 'hard') return Math.max(0.42 - s * 0.011, 0.12);
     // nightmare: target shrinks by 1/8th every hit
@@ -211,23 +216,19 @@
     el.classList.toggle('beaten', score > 0 && score >= globalBestScore);
   }
 
-  async function submitScore(mode, score) {
-    if (score <= 0) return;
-    const token = localStorage.getItem('ls_token');
-    if (!token) return; // scores are saved only when logged in
-    const username = localStorage.getItem('ls_user') || 'Player';
-    try {
-      const res = await fetch(API_BASE + '/api/scores', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${token}` },
-        body: JSON.stringify({ mode, score, username })
-      });
-      if (res.ok) {
-        const data = await res.json();
-        updateGlobalHUD(data.globalBest);
-      }
-    } catch (e) { console.warn("Failed to submit score:", e); }
+  // Scores go through ScoreSync, which keeps them on the device until the server has them
+  function submitScore(mode, score) {
+    if (score <= 0 || FREE || !window.ScoreSync) return;
+    if (!localStorage.getItem('ls_token')) return; // guests save by signing in
+    ScoreSync.submit(mode, score);
   }
+  window.addEventListener('ls:score-saved', e => {
+    const d = e.detail || {};
+    if (d.mode === mode && d.globalBest) updateGlobalHUD(d.globalBest);
+  });
+  window.addEventListener('ls:score-needs-login', () => {
+    toast('Sign in again to save your score. It is kept on this device.');
+  });
 
   // ---------- HUD helpers ----------
   function popText(t, cls) {
@@ -271,7 +272,9 @@
     renderSound();
     resumeAudio(); sfx.tick();
   });
-  $('btnMenu').addEventListener('click', e => { e.stopPropagation(); location.href = '/index.html'; });
+  const saveFreeBest = () => { if (FREE && score > best) { best = score; saveBest(best); } };
+  window.addEventListener('pagehide', saveFreeBest);
+  $('btnMenu').addEventListener('click', e => { e.stopPropagation(); saveFreeBest(); location.href = '/index.html'; });
 
   // ---------- game flow ----------
   function norm(a) { a %= Math.PI * 2; return a < 0 ? a + Math.PI * 2 : a; }
@@ -308,7 +311,7 @@
     document.body.classList.remove('fever');
     updateHudBest();
     const badge = $('game-mode-badge');
-    badge.textContent = mode;
+    badge.textContent = FREE ? 'free play' : mode;
     badge.className = 'mode-badge-game ' + mode;
   }
 
@@ -317,10 +320,12 @@
     state = S.READY;
     elReady.classList.add('on');
     const sub = $('readySub');
-    if (sub) sub.textContent = best > 0 ? `Your best: ${best} — beat it!` : 'Tap when the ball crosses the dark arc';
+    if (sub) sub.textContent = FREE
+      ? 'Relax. A miss just resets your score. Press Menu when you are done.'
+      : (best > 0 ? `Your best: ${best} — beat it!` : 'Tap when the ball crosses the dark arc');
     const ms = window.LS ? LS.missions().filter(m => !m.done) : [];
     const elM = $('readyMission');
-    if (elM) elM.textContent = ms.length ? `Today: ${ms[0].text} (${ms[0].progress}/${ms[0].goal})` : '';
+    if (elM) elM.textContent = FREE ? (best > 0 ? `Free play best: ${best}` : '') : ms.length ? `Today: ${ms[0].text} (${ms[0].progress}/${ms[0].goal})` : '';
   }
 
   function startGame() {
@@ -335,11 +340,38 @@
     inputLock = performance.now() + 120;
     sfx.start();
     haptic('light');
+    if (FREE) {
+      const g = $('globalBestChip'); if (g) g.style.display = 'none';
+      if (window.LS) LS.touchStreak(); // free play keeps the daily streak alive
+      return;
+    }
     fetchPersonalBest();
     fetchGlobalBest();
   }
 
+  // Free play miss: shake, reset the score to 0 and keep going
+  function freeMiss(ahead) {
+    shake = 12;
+    sfx.miss(); haptic('error');
+    elFlash.classList.remove('go'); void elFlash.offsetWidth; elFlash.classList.add('go');
+    burst(CX + Math.cos(angle) * R, CY + Math.sin(angle) * R, '#16121f', 18, 1.1);
+    if (score > best) { best = score; saveBest(best); }
+    popText((ahead > 0 ? 'TOO EARLY' : 'TOO LATE') + (score > 0 ? ' · back to 0' : ''));
+    score = 0; hits = 0; perfectStreak = 0; passedBest = false;
+    bestAtStart = best;
+    speed = speedFor(0); zoneHalf = zoneFor(0);
+    dir *= -1;
+    placeZone();
+    setWorldColor(0);
+    elScore.textContent = '0';
+    elCombo.classList.remove('on', 'fever');
+    document.body.classList.remove('fever');
+    updateHudBest();
+    inputLock = performance.now() + 250;
+  }
+
   function die(ahead) {
+    if (FREE) { freeMiss(ahead); return; }
     state = S.DYING;
     dyingT = 0;
     shake = 16;
@@ -563,7 +595,7 @@
 
   $('btnGuestLogin').addEventListener('click', e => {
     e.stopPropagation();
-    if (score > 0) localStorage.setItem('ls_pending_score', JSON.stringify({ mode, score }));
+    if (score > 0 && window.ScoreSync) ScoreSync.add(mode, score);
     location.href = '/index.html?auth=login';
   });
 

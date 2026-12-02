@@ -13,6 +13,37 @@
 </head>
 
 <body class="menu-page">
+  <!-- Opening animation (once per launch, tap to skip) -->
+  <div class="intro" id="intro" aria-hidden="true">
+    <svg class="intro-ring" viewBox="0 0 200 200" width="200" height="200">
+      <circle class="intro-track" cx="100" cy="100" r="80"/>
+      <path class="intro-zone" d="M 169.3 60 A 80 80 0 0 1 169.3 140"/>
+      <g class="intro-orbit"><circle class="intro-ball" cx="100" cy="20" r="9"/></g>
+    </svg>
+    <div class="intro-word">LOOPSHOT</div>
+    <div class="intro-tag">One tap. One loop.</div>
+  </div>
+  <script>
+    // Decide before first paint so the menu never flashes
+    (function () {
+      var el = document.getElementById('intro'), seen = false;
+      try { seen = sessionStorage.getItem('ls_intro_seen') === '1'; } catch (e) {}
+      var reduce = window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (seen || /[?&](auth|checkout|debug)=/.test(location.search)) { el.remove(); return; }
+      try { sessionStorage.setItem('ls_intro_seen', '1'); } catch (e) {}
+      document.body.classList.add('intro-on');
+      var done = false;
+      function finish() {
+        if (done) return; done = true;
+        el.classList.add('out');
+        document.body.classList.remove('intro-on');
+        setTimeout(function () { el.remove(); }, 450);
+      }
+      el.addEventListener('pointerdown', finish);
+      document.addEventListener('keydown', finish, { once: true });
+      setTimeout(finish, reduce ? 600 : 2500);
+    })();
+  </script>
   <a class="skip-link" href="#options-panel">Skip to menu</a>
   <!-- The loop: animated ring with the Play button in its centre -->
   <canvas id="game" aria-hidden="true"></canvas>
@@ -48,6 +79,9 @@
       </button>
       <button type="button" class="mode-seg nightmare" data-mode="nightmare" role="radio">
         <span class="seg-name">Nightmare</span><span class="seg-best">Best <b id="best-nightmare">0</b></span>
+      </button>
+      <button type="button" class="mode-seg free" data-mode="free" role="radio">
+        <span class="seg-name">Free play</span><span class="seg-best">Relaxed, endless. Misses reset the score · Best <b id="best-free">0</b></span>
       </button>
     </div>
 
@@ -99,7 +133,7 @@
     </nav>
 
     <footer class="menu-footer">
-      <span>v1.3.1</span>
+      <span>v1.4.0</span>
       <button type="button" class="link-btn" id="btn-credits">Credits</button>
       <a href="/privacy.html">Privacy</a>
       <a href="/terms.html">Terms</a>
@@ -181,9 +215,27 @@
         <div class="input-group">
           <label for="pick-username">Username</label>
           <input type="text" id="pick-username" required autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="15">
-          <small class="field-hint">3–15 letters, numbers, _ . or -</small>
+          <small class="field-hint">3–15 letters, numbers, _ . or -. No rude words or hateful names.</small>
         </div>
         <div class="form-error" id="auth-error-pick" role="alert" hidden></div>
+        <button type="submit" class="btn-modal-submit">Save username</button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Change username (required when a name breaks the rules, optional otherwise) -->
+  <div class="modal hidden" id="modal-rename" role="dialog" aria-modal="true" aria-labelledby="rename-title">
+    <div class="modal-content">
+      <button class="btn-close-modal" data-modal="modal-rename" id="btn-close-rename" aria-label="Close">&times;</button>
+      <h3 id="rename-title">Change username</h3>
+      <p class="modal-desc" id="rename-desc">This is the name other players see. Your scores and progress stay with you.</p>
+      <form id="form-rename" novalidate>
+        <div class="input-group">
+          <label for="rename-input">New username</label>
+          <input type="text" id="rename-input" required autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="15">
+          <small class="field-hint">3–15 letters, numbers, _ . or -. No rude words or hateful names.</small>
+        </div>
+        <div class="form-error" id="rename-error" role="alert" hidden></div>
         <button type="submit" class="btn-modal-submit">Save username</button>
       </form>
     </div>
@@ -251,9 +303,15 @@
         <button type="button" class="toggle" id="toggle-haptics" role="switch" aria-checked="true" aria-labelledby="haptics-label"><span></span></button>
       </div>
 
+      <div class="settings-row" id="reminder-row" hidden>
+        <span id="reminder-label">Daily streak reminder</span>
+        <button type="button" class="toggle" id="toggle-reminder" role="switch" aria-checked="false" aria-labelledby="reminder-label"><span></span></button>
+      </div>
+
       <div class="settings-group" id="account-section" hidden>
         <h4>Account</h4>
         <div class="settings-account-name" id="settings-account-name"></div>
+        <button class="settings-btn" id="btn-change-username" type="button">Change username</button>
         <button class="settings-btn" id="btn-logout" type="button" hidden>Sign out</button>
         <!-- Delete account (App Store 5.1.1(v) / Google Play account deletion) -->
         <button class="settings-btn danger" id="btn-delete-account" type="button" hidden>Delete account</button>
@@ -301,6 +359,24 @@
         <div class="support-badge-icon">💖</div>
         <h3>Support the game</h3>
         <p class="modal-desc">Tips keep the servers running. Card tips also give you a gold supporter badge on the leaderboard.</p>
+      </div>
+
+      <!-- In the Android / iOS app, tips go through Google Play / the App Store (store payment rules) -->
+      <div class="support-pane" id="support-pane-store" hidden>
+        <div class="support-section-label">Choose a tip</div>
+        <div class="support-presets" id="store-presets">
+          <button type="button" class="preset-btn store-tip" data-product="tip_small">
+            <span class="preset-icon">☕</span><span class="preset-price">…</span><span class="preset-name">Coffee</span>
+          </button>
+          <button type="button" class="preset-btn store-tip popular" data-product="tip_medium">
+            <span class="preset-popular-tag">Popular</span>
+            <span class="preset-icon">🍕</span><span class="preset-price">…</span><span class="preset-name">Pizza</span>
+          </button>
+          <button type="button" class="preset-btn store-tip" data-product="tip_large">
+            <span class="preset-icon">⭐</span><span class="preset-price">…</span><span class="preset-name">Super Fan</span>
+          </button>
+        </div>
+        <div class="stripe-secure-note"><span id="store-note">Paid securely through Google Play. Pay with UPI, cards, Google Play balance and more.</span></div>
       </div>
 
       <div class="support-tabs" role="tablist">
@@ -439,7 +515,7 @@
       <button class="btn-close-modal" data-modal="modal-leaderboard">&times;</button>
       <div class="leaderboard-header">
                 <h3 id="lb-title">Leaderboard</h3>
-        <p class="modal-desc">Top 10 signed-in players in each mode.</p>
+        <p class="modal-desc">Top 10 players in each mode, and where you rank.</p>
       </div>
 
       <!-- Mode Tabs -->
@@ -461,6 +537,7 @@
           <div class="leaderboard-loading">Loading…</div>
         </div>
       </div>
+      <div class="lb-me" id="leaderboard-me" hidden></div>
     </div>
   </div>
 
@@ -468,9 +545,12 @@
 
   <script src="/js/config.js"></script>
   <script src="/js/progress.js"></script>
+  <script src="/js/score-sync.js"></script>
+  <script src="/js/reminders.js"></script>
   <script src="/js/ui.js"></script>
   <script src="/js/auth-social.js"></script>
   <script src="/js/menu.js"></script>
+  <script src="/js/store-tips.js"></script>
 </body>
 
 </html>
